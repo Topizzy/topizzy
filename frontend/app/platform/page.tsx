@@ -966,6 +966,30 @@ export default function Home() {
                 </button>
               )}
 
+              {/* Binance direct-payment option — available when order is unpaid */}
+              {!isOrderProcessing && orderStatus?.status !== 'fulfilled' && orderStatus?.status !== 'refunded' && (
+                <div className={styles.binancePayOption}>
+                  <div className={styles.payDivider}>
+                    <span>or pay directly from Binance</span>
+                  </div>
+                  <a
+                    href={`https://www.binance.com/en/my/wallet/account/main/withdrawal/crypto?coin=USDC&network=BASE&address=${AIRTIME_CONTRACT_ADDRESS}&amount=${Number(order.amountUsdc).toFixed(6)}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className={styles.binancePayButton}
+                  >
+                    {/* Binance logo mark */}
+                    <svg width="18" height="18" viewBox="0 0 126.61 126.61" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+                      <path d="M38.73 53.2 63.3 28.58l24.59 24.59 14.3-14.3L63.3 0 24.43 38.9l14.3 14.3zM0 63.31l14.3-14.3 14.31 14.3-14.31 14.3zm38.73 10.1 24.58 24.59 24.59-24.59 14.31 14.29-14.31 14.3L63.3 126.61l-38.88-38.9-14.3-14.3zM98 63.31l14.3-14.3 14.31 14.3-14.31 14.3zM77.83 63.3 63.3 48.78 52.59 59.5l-1.25 1.26-2.6 2.59 14.56 14.56 14.53-14.6z" fill="#F3BA2F"/>
+                    </svg>
+                    Pay {Number(order.amountUsdc).toFixed(2)} USDC with Binance
+                  </a>
+                  <p className={styles.binanceHint}>
+                    Send exactly <strong>{Number(order.amountUsdc).toFixed(6)} USDC</strong> on <strong>Base network</strong>. Your airtime will be processed automatically.
+                  </p>
+                </div>
+              )}
+
               {/* Order Status Display */}
               {orderStatus && (
                 <div className={styles.statusDisplay}>

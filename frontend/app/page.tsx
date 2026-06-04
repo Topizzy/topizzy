@@ -406,14 +406,14 @@ export default function LandingPage() {
       </footer>
 
       {/* Coming Soon Popup */}
-      {showPopup && (
+      {/* {showPopup && (
         <div className={styles.popup}>
           <div className={styles.popupContent}>
             <div className={styles.popupIcon}>🚀</div>
             <p>Coming Soon! This feature is under development.</p>
           </div>
         </div>
-      )}
+      )} */}
     </div>
   );
 }

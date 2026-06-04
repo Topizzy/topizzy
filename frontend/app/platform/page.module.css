@@ -598,6 +598,64 @@
   to { transform: rotate(360deg); }
 }
 
+/* ── Binance direct payment ──────────────────────── */
+.binancePayOption {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin-top: 0.25rem;
+}
+
+.binancePayButton {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  width: 100%;
+  padding: 0.75rem 1rem;
+  background: #ffffff;
+  border: 1px solid #d1d1d1;
+  border-radius: 8px;
+  font-size: 0.9375rem;
+  font-weight: 500;
+  color: #1a1a1a;
+  cursor: pointer;
+  transition: border-color 0.2s, box-shadow 0.2s;
+  text-decoration: none;
+}
+
+.binancePayButton:hover {
+  border-color: #F3BA2F;
+  box-shadow: 0 0 0 3px rgba(243, 186, 47, 0.15);
+}
+
+/* ── Shared divider ──────────────────────────────── */
+.payDivider {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.75rem;
+  color: #9ca3af;
+}
+
+.payDivider::before,
+.payDivider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: #e5e5e5;
+}
+
+.binanceHint {
+  font-size: 0.75rem;
+  color: #6b7280;
+  margin: 0;
+  line-height: 1.4;
+}
+
+.binanceHint strong {
+  color: #4a4a4a;
+}
+
 /* Responsive */
 @media (max-width: 430px) {
   .container {
