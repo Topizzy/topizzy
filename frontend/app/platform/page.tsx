@@ -5,7 +5,7 @@ import { Wallet, useIsWalletACoinbaseSmartWallet } from "@coinbase/onchainkit/wa
 import { Transaction, TransactionButton, TransactionToast } from "@coinbase/onchainkit/transaction";
 import { useMiniKit } from "@coinbase/onchainkit/minikit";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { useAccount, useWalletClient, useBalance } from 'wagmi'
+import { useAccount, useWalletClient, useBalance, useConnect } from 'wagmi'
 import { useCapabilities } from 'wagmi/experimental'
 import { parseUnits, formatUnits, encodeFunctionData, erc20Abi, createPublicClient, http } from 'viem'
 import type { Abi } from 'abitype'
@@ -78,6 +78,8 @@ export default function Home() {
   const [headerHidden, setHeaderHidden] = useState(false);
   const { address: wagmiAddress, chain } = useAccount();
   const { data: wagmiWalletClient } = useWalletClient();
+  const { connectors, connect, isPending: isConnectingWallet } = useConnect();
+  const walletConnectConnector = connectors.find((c) => c.id === 'walletConnect');
   const activeChainConfig = getChainConfigById(chain?.id);
   const { data: walletCapabilities } = useCapabilities({ chainId: activeChainConfig.chain.id });
   const miniKitRuntime = ((_miniObj?.kit ?? _miniObj) as unknown) as Record<string, unknown> | undefined;
@@ -1160,6 +1162,17 @@ export default function Home() {
               </button>
               {hasInsufficientBalance && (
                 <div className={styles.continueHelperText}>Add USDC to your wallet to continue</div>
+              )}
+              {!isConnected && walletConnectConnector && (
+                <button
+                  type="button"
+                  className={styles.walletConnectButton}
+                  disabled={isConnectingWallet}
+                  onClick={() => connect({ connector: walletConnectConnector })}
+                >
+                  Connect with WalletConnect
+                  <span className={styles.walletConnectHint}>Binance Wallet, Trust and other wallets, by QR code</span>
+                </button>
               )}
 
               {/* Warning */}

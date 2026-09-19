@@ -1,5 +1,5 @@
 import { createConfig, createStorage, cookieStorage, http } from 'wagmi';
-import { coinbaseWallet } from 'wagmi/connectors';
+import { coinbaseWallet, walletConnect } from 'wagmi/connectors';
 import { base } from 'wagmi/chains';
 import { arc } from './chains';
 
@@ -10,7 +10,7 @@ import { arc } from './chains';
  * supplied by an ancestor WagmiProvider (see app/rootProvider.tsx), so the rest
  * of OnchainKit/MiniKit behavior is unaffected.
  */
-export function createAppWagmiConfig(apiKey?: string) {
+export function createAppWagmiConfig(apiKey?: string, walletConnectProjectId?: string) {
   return createConfig({
     chains: [base, arc],
     connectors: [
@@ -18,6 +18,23 @@ export function createAppWagmiConfig(apiKey?: string) {
         appName: 'Topizzy',
         preference: 'all',
       }),
+      // WalletConnect lets wallets that aren't in OnchainKit's built-in list
+      // (Binance Web3 Wallet, Trust, and others) connect by QR code. Only
+      // registered when a project ID is configured, since the connector
+      // cannot initialise without one.
+      ...(walletConnectProjectId
+        ? [
+            walletConnect({
+              projectId: walletConnectProjectId,
+              metadata: {
+                name: 'Topizzy',
+                description: 'Buy airtime with USDC',
+                url: 'https://www.topizzy.xyz',
+                icons: ['https://www.topizzy.xyz/topizzy_logo.png'],
+              },
+            }),
+          ]
+        : []),
     ],
     storage: createStorage({ storage: cookieStorage }),
     ssr: true,

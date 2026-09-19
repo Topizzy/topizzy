@@ -1,9 +1,9 @@
 /** @jest-environment jsdom */
 import { render, screen } from '@testing-library/react';
 
-const mockCreateAppWagmiConfig = jest.fn((_apiKey?: string) => ({ __fakeWagmiConfig: true }));
+const mockCreateAppWagmiConfig = jest.fn((_apiKey?: string, _wcProjectId?: string) => ({ __fakeWagmiConfig: true }));
 jest.mock('@/lib/wagmi-config', () => ({
-  createAppWagmiConfig: (apiKey?: string) => mockCreateAppWagmiConfig(apiKey),
+  createAppWagmiConfig: (apiKey?: string, wcProjectId?: string) => mockCreateAppWagmiConfig(apiKey, wcProjectId),
 }));
 
 jest.mock('wagmi', () => ({
@@ -27,7 +27,7 @@ describe('RootProvider', () => {
 
   beforeEach(() => {
     mockCreateAppWagmiConfig.mockClear();
-    process.env = { ...ORIGINAL_ENV, NEXT_PUBLIC_ONCHAINKIT_API_KEY: 'test-api-key' };
+    process.env = { ...ORIGINAL_ENV, NEXT_PUBLIC_ONCHAINKIT_API_KEY: 'test-api-key', NEXT_PUBLIC_WC_PROJECT_ID: 'wc-test-id' };
   });
 
   afterAll(() => { process.env = ORIGINAL_ENV; });
@@ -43,14 +43,14 @@ describe('RootProvider', () => {
     expect(screen.getByText('hello world')).toBeInTheDocument();
   });
 
-  it('builds the wagmi config once from the OnchainKit API key', () => {
+  it('builds the wagmi config once from the OnchainKit API key and WalletConnect project ID', () => {
     render(
       <RootProvider>
         <p>child</p>
       </RootProvider>
     );
     expect(mockCreateAppWagmiConfig).toHaveBeenCalledTimes(1);
-    expect(mockCreateAppWagmiConfig).toHaveBeenCalledWith('test-api-key');
+    expect(mockCreateAppWagmiConfig).toHaveBeenCalledWith('test-api-key', 'wc-test-id');
   });
 
   it('does not rebuild the wagmi config on rerender', () => {
