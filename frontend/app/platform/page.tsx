@@ -995,6 +995,20 @@ export default function Home() {
             </div>
 
             <div className={styles.cardBody}>
+              {/* Top of the form so it is visible before scrolling; OnchainKit's own
+                  Connect Wallet modal has a fixed wallet list with no WalletConnect. */}
+              {!isConnected && walletConnectConnector && (
+                <button
+                  type="button"
+                  className={styles.walletConnectButton}
+                  disabled={isConnectingWallet}
+                  onClick={() => connect({ connector: walletConnectConnector })}
+                >
+                  Connect with WalletConnect
+                  <span className={styles.walletConnectHint}>Binance Wallet, Trust and other wallets, by QR code</span>
+                </button>
+              )}
+
               {/* Phone Number */}
               <div className={styles.formGroup}>
                 <label className={styles.label}>Phone Number</label>
@@ -1162,17 +1176,6 @@ export default function Home() {
               </button>
               {hasInsufficientBalance && (
                 <div className={styles.continueHelperText}>Add USDC to your wallet to continue</div>
-              )}
-              {!isConnected && walletConnectConnector && (
-                <button
-                  type="button"
-                  className={styles.walletConnectButton}
-                  disabled={isConnectingWallet}
-                  onClick={() => connect({ connector: walletConnectConnector })}
-                >
-                  Connect with WalletConnect
-                  <span className={styles.walletConnectHint}>Binance Wallet, Trust and other wallets, by QR code</span>
-                </button>
               )}
 
               {/* Warning */}
