@@ -1,29 +1,24 @@
 /**
- * SECURITY PoC — Issue #1: /api/airtime/send does not bind a txHash to the order.
+ * SECURITY regression — Issue #1: /api/airtime/send must bind a txHash to its order.
  *
- * The verification block (app/api/airtime/send/route.ts) only checks that the
- * transaction succeeded and that the receipt contains *a* log from the Airtime
- * contract address. It never checks:
- *   - that the OrderPaid event's orderRef matches this order
- *   - that the paid amount matches order.amount_usdc
- *   - that the payer matches order.wallet_address
- *   - that this txHash was not already used for another order
+ * Before the fix, verification only checked that the transaction succeeded and
+ * that *some* log came from the Airtime contract address — so any mined
+ * contract transaction (e.g. another user's deposit copied from Basescan) was
+ * accepted as "payment" and airtime was dispensed for free, with no reuse
+ * protection.
  *
- * Consequence: an attacker can create an order and "pay" for it by submitting
- * any already-mined transaction that merely touched the contract (e.g. another
- * user's deposit, copied from Basescan), and airtime is sent for free.
- *
- * This test proves the bypass WITHOUT contacting production: Supabase is mocked,
- * the on-chain receipt is mocked, and the Africa's Talking call is a mocked
- * fetch — so no real airtime is sent and no AT balance is spent. We assert that
- * the endpoint reaches a successful airtime send for a txHash that was never
- * validated against the order, and that the SAME txHash works for a second,
- * unrelated order (no reuse protection).
+ * The fix decodes the OrderPaid event and requires a log, emitted by this
+ * order's contract, whose orderRef + payer match the order and whose amount
+ * covers the order total; it also rejects a txHash already used by another
+ * order. These tests lock that behaviour in. Everything external (Supabase,
+ * the receipt, the Africa's Talking call) is mocked — no production contact,
+ * no real airtime, no spend.
  */
 import { NextRequest } from 'next/server';
 
 const mockOrderSelect = jest.fn();
 const mockOrderUpdate = jest.fn().mockResolvedValue({ error: null });
+const mockTxReuseSelect = jest.fn().mockResolvedValue({ data: [], error: null });
 const mockRecentTxSelect = jest.fn().mockResolvedValue({ data: [], error: null });
 const mockPriorTxsSelect = jest.fn().mockResolvedValue({ data: [], error: null });
 const mockTxInsert = jest.fn().mockResolvedValue({ error: null });
@@ -35,6 +30,8 @@ jest.mock('@supabase/supabase-js', () => ({
         return {
           select: jest.fn().mockReturnThis(),
           eq: jest.fn().mockReturnThis(),
+          neq: jest.fn().mockReturnThis(),
+          limit: (...args: unknown[]) => mockTxReuseSelect(...args),
           single: (...args: unknown[]) => mockOrderSelect(...args),
           update: jest.fn(() => ({ eq: (...args: unknown[]) => mockOrderUpdate(...args) })),
         };
@@ -69,6 +66,8 @@ jest.mock('viem', () => {
       waitForTransactionReceipt: (...args: unknown[]) => mockWaitForTransactionReceipt(...args),
     })),
     createWalletClient: jest.fn(() => ({ writeContract: jest.fn() })),
+    parseEventLogs: ({ logs }: { logs?: Array<{ args?: unknown }> }) =>
+      (logs ?? []).filter((l) => l && (l as { args?: unknown }).args),
   };
 });
 jest.mock('viem/accounts', () => ({
@@ -85,6 +84,23 @@ jest.mock('@/lib/chains', () => ({
   }),
 }));
 
+const ATTACKER_WALLET = '0xAttackerWallet0000000000000000000000001';
+
+function attackerOrder() {
+  return {
+    id: 'victim-order-1',
+    order_ref: 'attack01',
+    phone_number: '+254743913802',
+    amount: 10,
+    amount_usdc: 0.13,
+    service_fee_usdc: 0.05,
+    status: 'pending',
+    currency: 'KES',
+    wallet_address: ATTACKER_WALLET,
+    chain_id: 8453,
+  };
+}
+
 function makeRequest(body: unknown) {
   return new NextRequest('http://localhost/api/airtime/send', {
     method: 'POST',
@@ -93,14 +109,19 @@ function makeRequest(body: unknown) {
   });
 }
 
-// A receipt for SOMEONE ELSE's transaction: it succeeded and touched the
-// Airtime contract, but has nothing to do with the attacker's order.
-const UNRELATED_CONTRACT_TX = {
-  status: 'success',
-  logs: [{ address: CONTRACT_ADDRESS }],
+function receiptWith(logs: unknown[]) {
+  return { status: 'success', logs };
+}
+
+// A decoded OrderPaid log for an UNRELATED order (different ref) — the shape of
+// a real deposit copied off-chain that the attacker never actually made.
+const UNRELATED_PAYMENT = {
+  address: CONTRACT_ADDRESS,
+  eventName: 'OrderPaid',
+  args: { orderRef: 'someoneelse', payer: '0xSomeoneElse000000000000000000000000001', amount: 1_000000n },
 };
 
-describe('SECURITY Issue #1 — txHash is not bound to the order', () => {
+describe('SECURITY Issue #1 — txHash is bound to the order (regression)', () => {
   const ORIGINAL_ENV = process.env;
 
   beforeEach(() => {
@@ -117,11 +138,12 @@ describe('SECURITY Issue #1 — txHash is not bound to the order', () => {
     };
     mockOrderSelect.mockReset();
     mockOrderUpdate.mockReset().mockResolvedValue({ error: null });
+    mockTxReuseSelect.mockReset().mockResolvedValue({ data: [], error: null });
     mockRecentTxSelect.mockReset().mockResolvedValue({ data: [], error: null });
     mockPriorTxsSelect.mockReset().mockResolvedValue({ data: [], error: null });
     mockTxInsert.mockReset().mockResolvedValue({ error: null });
-    mockWaitForTransactionReceipt.mockReset().mockResolvedValue(UNRELATED_CONTRACT_TX);
-    // The AT call is mocked: NO real airtime is sent, NO balance is spent.
+    mockWaitForTransactionReceipt.mockReset();
+    // If the AT call is ever reached in a rejection test, this would reveal it.
     global.fetch = jest.fn().mockResolvedValue({
       ok: true,
       status: 201,
@@ -141,63 +163,50 @@ describe('SECURITY Issue #1 — txHash is not bound to the order', () => {
     return POST as (req: NextRequest) => Promise<Response>;
   }
 
-  it('sends airtime for a large order using an UNRELATED contract txHash (never paid for)', async () => {
+  it('REJECTS an unrelated contract txHash (the old free-airtime exploit)', async () => {
     const POST = await loadPOST();
+    mockOrderSelect.mockResolvedValue({ data: attackerOrder(), error: null });
+    mockWaitForTransactionReceipt.mockResolvedValue(receiptWith([UNRELATED_PAYMENT]));
 
-    // Attacker's order: maximum KES airtime, pending, awaiting payment.
-    mockOrderSelect.mockResolvedValue({
-      data: {
-        id: 'victim-order-1',
-        order_ref: 'attack01',
-        phone_number: '+254700000000',
-        amount: 5000, // KES 5000 of airtime
-        amount_usdc: 39,
-        service_fee_usdc: 0.05,
-        status: 'pending',
-        currency: 'KES',
-        wallet_address: '0xAttackerWallet0000000000000000000000001',
-        chain_id: 8453,
-      },
-      error: null,
-    });
-
-    // Attacker submits a txHash copied from Basescan: some other user's deposit.
     const res = await POST(makeRequest({
       orderRef: 'attack01',
       txHash: '0xdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef',
     }));
     const json = await res.json();
 
-    // BUG: the endpoint accepts it and sends airtime.
-    expect(res.status).toBe(200);
-    expect(json).toEqual({ success: true, requestId: 'ATQid_poc' });
-    expect(global.fetch).toHaveBeenCalledTimes(1); // the AT airtime-send call
+    expect(res.status).toBe(400);
+    expect(json.error).toBe('Transaction does not contain a matching payment for this order');
+    expect(global.fetch).not.toHaveBeenCalled(); // no airtime send attempted
   });
 
-  it('accepts the SAME txHash again for a second, unrelated order (no reuse protection)', async () => {
+  it('REJECTS a txHash already consumed by another order', async () => {
     const POST = await loadPOST();
-
-    mockOrderSelect.mockResolvedValue({
-      data: {
-        id: 'victim-order-2',
-        order_ref: 'attack02',
-        phone_number: '+254711111111',
-        amount: 5000,
-        amount_usdc: 39,
-        service_fee_usdc: 0.05,
-        status: 'pending',
-        currency: 'KES',
-        wallet_address: '0xAttackerWallet0000000000000000000000001',
-        chain_id: 8453,
-      },
-      error: null,
-    });
+    mockOrderSelect.mockResolvedValue({ data: attackerOrder(), error: null });
+    mockTxReuseSelect.mockResolvedValue({ data: [{ id: 'another-order' }], error: null });
 
     const res = await POST(makeRequest({
-      orderRef: 'attack02',
-      // identical hash as the previous test — already "used"
-      txHash: '0xdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef',
+      orderRef: 'attack01',
+      txHash: '0xreusedreusedreusedreusedreusedreusedreusedreusedreusedreused0001',
     }));
+    const json = await res.json();
+
+    expect(res.status).toBe(409);
+    expect(json.error).toMatch(/already been used/i);
+    expect(global.fetch).not.toHaveBeenCalled();
+  });
+
+  it('ACCEPTS a genuine payment whose OrderPaid log matches ref, payer and amount', async () => {
+    const POST = await loadPOST();
+    mockOrderSelect.mockResolvedValue({ data: attackerOrder(), error: null });
+    mockWaitForTransactionReceipt.mockResolvedValue(receiptWith([
+      {
+        address: CONTRACT_ADDRESS,
+        eventName: 'OrderPaid',
+        args: { orderRef: 'attack01', payer: ATTACKER_WALLET, amount: 130000n }, // 0.13 USDC
+      },
+    ]));
+
+    const res = await POST(makeRequest({ orderRef: 'attack01', txHash: '0xgenuine' }));
     const json = await res.json();
 
     expect(res.status).toBe(200);
