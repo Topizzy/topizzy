@@ -39,8 +39,12 @@ export async function GET(request: NextRequest) {
   let lastSuccessfulPrice: { price: number; updated_at: string } | null = null;
 
   try {
-    // Validate required environment variables
-    if (!process.env.NEXT_SUPABASE_URL || !process.env.NEXT_SUPABASE_ANON_KEY) {
+    // Validate required environment variables. The shared client uses the
+    // service-role key (falling back to anon), so either is acceptable here.
+    if (
+      !process.env.NEXT_SUPABASE_URL ||
+      !(process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_SUPABASE_ANON_KEY)
+    ) {
       console.error('Missing required Supabase environment variables');
       return NextResponse.json(
         { error: 'Service configuration error' },
