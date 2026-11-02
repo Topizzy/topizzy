@@ -16,16 +16,22 @@ describe('lib/supabase', () => {
     jest.doMock('@supabase/supabase-js', () => ({ createClient: mockCreateClient }));
     process.env.NEXT_SUPABASE_URL = 'https://example.supabase.co';
     process.env.NEXT_SUPABASE_ANON_KEY = 'anon-key';
+    // No service-role key here: assert the anon fallback path deterministically.
+    delete process.env.SUPABASE_SERVICE_ROLE_KEY;
   });
 
   afterEach(() => {
     jest.dontMock('@supabase/supabase-js');
   });
 
-  it('creates a client from the public Supabase URL and anon key', async () => {
+  it('falls back to the anon key (with a non-persisted session) when no service-role key is set', async () => {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const { supabase } = require('@/lib/supabase');
-    expect(mockCreateClient).toHaveBeenCalledWith('https://example.supabase.co', 'anon-key');
+    expect(mockCreateClient).toHaveBeenCalledWith(
+      'https://example.supabase.co',
+      'anon-key',
+      expect.objectContaining({ auth: expect.objectContaining({ persistSession: false }) })
+    );
     expect(supabase).toBeDefined();
   });
 });

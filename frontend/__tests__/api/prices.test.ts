@@ -64,6 +64,32 @@ describe('GET /api/prices', () => {
     errorSpy.mockRestore();
   });
 
+  // Regression: enabling RLS made the service-role key the key that actually
+  // works. The config guard must accept it even when the anon key is absent.
+  it('does not report a config error when only the service-role key is set (anon absent)', async () => {
+    delete process.env.NEXT_SUPABASE_ANON_KEY;
+    process.env.SUPABASE_SERVICE_ROLE_KEY = 'service-role-key';
+    mockSingle.mockResolvedValueOnce({
+      data: { price: 128.5, updated_at: new Date().toISOString() },
+      error: null,
+    });
+    const res = await callGet('http://localhost/api/prices?currency=KES');
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json).toEqual({ success: true, price: 128.5, serviceFee: 0.05 });
+  });
+
+  it('reports a config error only when BOTH the service-role and anon keys are absent', async () => {
+    delete process.env.NEXT_SUPABASE_ANON_KEY;
+    delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    const res = await callGet('http://localhost/api/prices?currency=KES');
+    expect(res.status).toBe(500);
+    const json = await res.json();
+    expect(json.error).toBe('Service configuration error');
+    errorSpy.mockRestore();
+  });
+
   it('returns the cached DB price when it is less than 15 seconds old, without calling Coinbase', async () => {
     mockSingle.mockResolvedValueOnce({
       data: { price: 128.5, updated_at: new Date().toISOString() },
