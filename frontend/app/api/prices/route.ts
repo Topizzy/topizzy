@@ -1,30 +1,6 @@
 import { NextResponse, NextRequest } from 'next/server';
 import { supabase } from '@/lib/supabase';
-
-// Per-currency FX spreads applied on top of the live Coinbase market rate.
-// User sees fewer local units per USDC; the difference is Topizzy revenue.
-//
-// Why different spreads?
-//   KES: AT billing rate ≈ market rate. 0.5% covers operating margin. Competitive
-//        vs Coinbase (0.5–1.5%), M-PESA GlobalPay (2–3%), Remitly (1.5–4%).
-//   UGX: AT bills at 3,603 UGX/$1 vs market ~3,800 — 5.2% gap. 3% AT discount
-//        does not cover this. 6% spread bridges the gap and keeps us profitable
-//        across normal transaction sizes (< UGX 50,000).
-//   ZAR: AT bills at 16.13 ZAR/$1 vs market ~18.5 — 12.8% gap. A viable spread
-//        would be ~13%+, which is not competitive. ZAR is suspended (see below).
-//
-// Default spread for any unlisted currency falls back to KES spread.
-// All values are configurable via env vars without a redeploy.
-const SPREADS: Record<string, number> = {
-  KES: Number(process.env.PRICE_SPREAD_KES ?? process.env.PRICE_SPREAD ?? '0.005'),
-  UGX: Number(process.env.PRICE_SPREAD_UGX ?? '0.060'),
-  ZAR: Number(process.env.PRICE_SPREAD_ZAR ?? '0.005'), // effectively suspended via UI cap
-};
-const DEFAULT_SPREAD = Number(process.env.PRICE_SPREAD ?? '0.005');
-
-function getSpread(currency: string): number {
-  return SPREADS[currency] ?? DEFAULT_SPREAD;
-}
+import { fetchLiveUsdcPrice } from '@/lib/prices';
 
 // Server-only source of truth for the flat per-order service fee. Exposed to
 // the frontend through this response instead of a NEXT_PUBLIC_ env var, so
@@ -85,39 +61,31 @@ export async function GET(request: NextRequest) {
     const fetchPromise = (async (): Promise<number> => {
       let currentPrice = priceFromDb?.price || 0;
       
-      try {
-        const response = await fetch(
-          'https://api.coinbase.com/v2/exchange-rates?currency=USDC',
-          {
-            signal: AbortSignal.timeout(5000),
-            headers: { 'Accept': 'application/json' }
-          }
-        );
+      const livePrice = await fetchLiveUsdcPrice(currency);
+      if (livePrice !== null) {
+        currentPrice = livePrice;
 
-        if (response.ok) {
-          const data = await response.json();
-          if (data.data?.rates?.[currency]) {
-            const marketRate = Number.parseFloat(data.data.rates[currency]);
-            currentPrice = Number.parseFloat((marketRate * (1 - getSpread(currency))).toFixed(2));
+        const { error: upsertError } = await supabase
+          .from('prices')
+          .upsert({
+            token: 'USDC',
+            currency: currency,
+            price: currentPrice,
+            updated_at: now.toISOString()
+          }, {
+            onConflict: 'token,currency'
+          });
 
-            await supabase
-              .from('prices')
-              .upsert({
-                token: 'USDC',
-                currency: currency,
-                price: currentPrice,
-                updated_at: now.toISOString()
-              }, {
-                onConflict: 'token,currency'
-              });
-
-            lastSuccessfulPrice = { price: currentPrice, updated_at: now.toISOString() };
-          }
+        // Server-side log only — the user still gets the fresh rate. Surfaces
+        // write failures (e.g. RLS rejecting the anon key) that previously
+        // left a stale row for weeks.
+        if (upsertError) {
+          console.error(`Failed to persist USDC/${currency} price:`, upsertError.message);
         }
-      } catch (fetchError) {
-        console.warn('Coinbase fetch failed, using existing price:', fetchError);
+
+        lastSuccessfulPrice = { price: currentPrice, updated_at: now.toISOString() };
       }
-      
+
       return currentPrice;
     })();
 

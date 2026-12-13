@@ -1,12 +1,18 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { nanoid } from 'nanoid';
 import { createClient } from '@supabase/supabase-js';
+import { fetchLiveUsdcPrice } from '@/lib/prices';
 import { getChainConfigById, DEFAULT_CHAIN_KEY, CHAINS } from '@/lib/chains';
 
 const supabaseUrl = process.env.NEXT_SUPABASE_URL!;
 const supabaseAnonKey = process.env.NEXT_SUPABASE_ANON_KEY!;
 const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
 const SERVICE_FEE = parseFloat(process.env.SERVICE_FEE || '0.05'); // Default 0.05 USDC
+// A stored rate older than this is not trusted for charging: the order is
+// re-priced from Coinbase instead. /api/prices refreshes the row at most every
+// 15s while anyone has the page open (the page polls every 30s), so an older
+// row means the price writer is failing.
+const PRICE_MAX_AGE_MS = Number(process.env.PRICE_MAX_AGE_SECONDS || '300') * 1000;
 
 // Create a Supabase client with the service key
 const supabase = createClient(supabaseUrl, supabaseServiceKey || supabaseAnonKey, {
@@ -73,21 +79,52 @@ export async function POST(request: NextRequest) {
     // Get latest price
     const { data: priceData, error: priceError } = await supabase
       .from('prices')
-      .select('price')
+      .select('price, updated_at')
       .eq('token', 'USDC')
       .eq('currency', currency)
       .order('created_at', { ascending: false })
       .limit(1)
       .single();
 
-    if (priceError || !priceData) {
+    // Use the stored rate only while it is fresh; otherwise (stale, missing,
+    // or unreadable e.g. under RLS) re-price from the live Coinbase rate.
+    // Problems are logged server-side, never shown to the user, unless no
+    // rate at all can be obtained.
+    const storedPrice: number | null = !priceError && priceData ? priceData.price : null;
+    const updatedAt: string | undefined = priceData?.updated_at;
+    const priceAgeMs = Date.now() - new Date(updatedAt ?? NaN).getTime();
+    let price: number | null = storedPrice;
+
+    if (storedPrice === null || !(priceAgeMs <= PRICE_MAX_AGE_MS)) {
+      const reason =
+        storedPrice === null
+          ? `DB price unavailable (${priceError?.message ?? 'no row'})`
+          : `DB price stale (updated ${updatedAt ?? 'never'})`;
+      const livePrice = await fetchLiveUsdcPrice(currency);
+      if (livePrice !== null) {
+        console.warn(`USDC/${currency} ${reason}; using live rate ${livePrice}`);
+        price = livePrice;
+        const { error: upsertError } = await supabase
+          .from('prices')
+          .upsert(
+            { token: 'USDC', currency, price, updated_at: new Date().toISOString() },
+            { onConflict: 'token,currency' }
+          );
+        if (upsertError) {
+          console.error(`Failed to persist USDC/${currency} price:`, upsertError.message);
+        }
+      } else {
+        console.error(`USDC/${currency} ${reason} and live rate unavailable; stored price: ${storedPrice}`);
+      }
+    }
+
+    if (price === null) {
       return NextResponse.json(
         { error: 'Failed to get latest price' },
         { status: 500 }
       );
     }
 
-    const price = priceData.price;
     const airtimeUsdc = amountKes / price;
     const serviceFeeUsdc = SERVICE_FEE;
     const totalUsdc = airtimeUsdc + serviceFeeUsdc;

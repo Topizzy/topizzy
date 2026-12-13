@@ -133,6 +133,30 @@ describe('GET /api/prices', () => {
     );
   });
 
+  // Regression: with RLS on and the anon key in use, the upsert was rejected
+  // silently and the DB price froze for weeks. The failure must be logged.
+  it('logs an error when persisting the fresh price fails, but still returns the fresh price', async () => {
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    mockSingle.mockResolvedValueOnce({
+      data: { price: 100, updated_at: new Date(Date.now() - 60_000).toISOString() },
+      error: null,
+    });
+    mockUpsert.mockResolvedValueOnce({ data: null, error: { message: 'new row violates row-level security policy' } });
+    (global.fetch as jest.Mock).mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ data: { rates: { KES: '129.1700' } } }),
+    });
+    const res = await callGet('http://localhost/api/prices?currency=KES');
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.price).toBeCloseTo(128.52, 2);
+    expect(errorSpy).toHaveBeenCalledWith(
+      'Failed to persist USDC/KES price:',
+      'new row violates row-level security policy'
+    );
+    errorSpy.mockRestore();
+  });
+
   it('falls back to the existing DB price when Coinbase responds but omits the requested currency', async () => {
     mockSingle.mockResolvedValueOnce({
       data: { price: 100, updated_at: new Date(Date.now() - 60_000).toISOString() },
