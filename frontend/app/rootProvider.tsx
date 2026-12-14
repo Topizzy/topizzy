@@ -12,7 +12,10 @@ export function RootProvider({ children }: { children: ReactNode }) {
   // connections — OnchainKitProvider picks up this config from context instead
   // of building its Base-only default one.
   const [wagmiConfig] = useState(() =>
-    createAppWagmiConfig(process.env.NEXT_PUBLIC_ONCHAINKIT_API_KEY)
+    createAppWagmiConfig(
+      process.env.NEXT_PUBLIC_ONCHAINKIT_API_KEY,
+      process.env.NEXT_PUBLIC_WC_PROJECT_ID
+    )
   );
   const [queryClient] = useState(() => new QueryClient());
 

@@ -1,10 +1,14 @@
 import { POST } from '@/app/api/orders/route';
 import { NextRequest } from 'next/server';
 
+const freshPrice = () => ({ price: 130, updated_at: new Date().toISOString() });
+
 // single() is called twice per request: once for the price lookup, once for
 // the order insert's .select().single(). Default both to success; individual
 // tests override one or the other with mockResolvedValueOnce.
-const mockSingle = jest.fn().mockResolvedValue({ data: { price: 130 }, error: null });
+const mockSingle = jest.fn().mockResolvedValue({ data: freshPrice(), error: null });
+
+const mockUpsert = jest.fn().mockResolvedValue({ data: null, error: null });
 
 // Mock Supabase
 jest.mock('@supabase/supabase-js', () => ({
@@ -16,6 +20,7 @@ jest.mock('@supabase/supabase-js', () => ({
       order: jest.fn().mockReturnThis(),
       limit: jest.fn().mockReturnThis(),
       single: (...args: unknown[]) => mockSingle(...args),
+      upsert: (...args: unknown[]) => mockUpsert(...args),
     })),
   })),
 }));
@@ -40,7 +45,7 @@ const validBase = {
 describe('POST /api/orders', () => {
   beforeEach(() => {
     mockSingle.mockReset();
-    mockSingle.mockResolvedValue({ data: { price: 130 }, error: null });
+    mockSingle.mockResolvedValue({ data: freshPrice(), error: null });
   });
 
   it('returns 400 when phoneNumber is missing', async () => {
@@ -126,18 +131,105 @@ describe('POST /api/orders', () => {
     expect(json.amountUsdc).toBeCloseTo(1.05, 4);
   });
 
-  it('returns 500 when the price lookup fails', async () => {
-    mockSingle.mockResolvedValueOnce({ data: null, error: { message: 'no price row' } });
-    const res = await POST(makeRequest(validBase));
-    expect(res.status).toBe(500);
-    const json = await res.json();
-    expect(json.error).toMatch(/latest price/i);
+  describe('when the stored price cannot be used', () => {
+    const originalFetch = global.fetch;
+    const tenMinutesAgo = () => new Date(Date.now() - 10 * 60 * 1000).toISOString();
+    // 129.17 * (1 - 0.005) = 128.52 → 100 / 128.52 + 0.05
+    const LIVE_TOTAL = 100 / 128.52 + 0.05;
+    let warnSpy: jest.SpyInstance;
+    let errorSpy: jest.SpyInstance;
+
+    const coinbaseOk = () =>
+      (global.fetch as jest.Mock).mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ data: { rates: { KES: '129.1700' } } }),
+      });
+    const coinbaseDown = () =>
+      (global.fetch as jest.Mock).mockRejectedValueOnce(new Error('network down'));
+
+    beforeEach(() => {
+      global.fetch = jest.fn();
+      mockUpsert.mockClear();
+      mockUpsert.mockResolvedValue({ data: null, error: null });
+      warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+      delete process.env.PRICE_SPREAD;
+      delete process.env.PRICE_SPREAD_KES;
+    });
+
+    afterEach(() => {
+      global.fetch = originalFetch;
+      warnSpy.mockRestore();
+      errorSpy.mockRestore();
+    });
+
+    it('re-prices a stale stored rate from Coinbase, persists it, and succeeds', async () => {
+      const stale = tenMinutesAgo();
+      mockSingle.mockResolvedValueOnce({ data: { price: 100, updated_at: stale }, error: null });
+      coinbaseOk();
+      const res = await POST(makeRequest(validBase));
+      expect(res.status).toBe(200);
+      const json = await res.json();
+      expect(json.amountUsdc).toBeCloseTo(LIVE_TOTAL, 4);
+      expect(mockUpsert).toHaveBeenCalledWith(
+        expect.objectContaining({ token: 'USDC', currency: 'KES', price: 128.52 }),
+        { onConflict: 'token,currency' }
+      );
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining(stale));
+    });
+
+    it('treats a stored rate with no updated_at as stale', async () => {
+      mockSingle.mockResolvedValueOnce({ data: { price: 100 }, error: null });
+      coinbaseOk();
+      const res = await POST(makeRequest(validBase));
+      expect(res.status).toBe(200);
+      expect((await res.json()).amountUsdc).toBeCloseTo(LIVE_TOTAL, 4);
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('never'));
+    });
+
+    it('uses the live rate when the DB lookup fails (e.g. RLS returns no row)', async () => {
+      mockSingle.mockResolvedValueOnce({ data: null, error: { message: 'no price row' } });
+      coinbaseOk();
+      const res = await POST(makeRequest(validBase));
+      expect(res.status).toBe(200);
+      expect((await res.json()).amountUsdc).toBeCloseTo(LIVE_TOTAL, 4);
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('no price row'));
+    });
+
+    it('only logs (does not fail the order) when persisting the live rate fails', async () => {
+      mockSingle.mockResolvedValueOnce({ data: { price: 100, updated_at: tenMinutesAgo() }, error: null });
+      coinbaseOk();
+      mockUpsert.mockResolvedValueOnce({ data: null, error: { message: 'violates row-level security policy' } });
+      const res = await POST(makeRequest(validBase));
+      expect(res.status).toBe(200);
+      expect(errorSpy).toHaveBeenCalledWith(
+        'Failed to persist USDC/KES price:',
+        'violates row-level security policy'
+      );
+    });
+
+    it('falls back to the stale stored rate (logged) when Coinbase is unavailable', async () => {
+      mockSingle.mockResolvedValueOnce({ data: { price: 100, updated_at: tenMinutesAgo() }, error: null });
+      coinbaseDown();
+      const res = await POST(makeRequest(validBase));
+      expect(res.status).toBe(200);
+      expect((await res.json()).amountUsdc).toBeCloseTo(100 / 100 + 0.05, 4);
+      expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('live rate unavailable'));
+    });
+
+    it('returns 500 only when neither the DB nor Coinbase can provide a rate', async () => {
+      mockSingle.mockResolvedValueOnce({ data: null, error: { message: 'no price row' } });
+      coinbaseDown();
+      const res = await POST(makeRequest(validBase));
+      expect(res.status).toBe(500);
+      expect((await res.json()).error).toMatch(/latest price/i);
+    });
   });
 
   it('returns 500 when the order insert fails', async () => {
     const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
     mockSingle
-      .mockResolvedValueOnce({ data: { price: 130 }, error: null }) // price lookup succeeds
+      .mockResolvedValueOnce({ data: freshPrice(), error: null }) // price lookup succeeds
       .mockResolvedValueOnce({ data: null, error: { message: 'insert failed' } }); // insert fails
     const res = await POST(makeRequest(validBase));
     expect(res.status).toBe(500);
@@ -187,7 +279,7 @@ describe('POST /api/orders — module-level env fallbacks', () => {
     jest.resetModules();
     process.env = { ...ORIGINAL_ENV };
     mockSingle.mockReset();
-    mockSingle.mockResolvedValue({ data: { price: 130 }, error: null });
+    mockSingle.mockResolvedValue({ data: freshPrice(), error: null });
   });
 
   afterAll(() => {

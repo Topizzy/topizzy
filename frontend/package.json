@@ -19,7 +19,7 @@
     "@vercel/speed-insights": "^2.0.0",
     "ethers": "^6.15.0",
     "nanoid": "^5.1.6",
-    "next": "15.3.8",
+    "next": "15.5.28",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
     "viem": "^2.31.6",

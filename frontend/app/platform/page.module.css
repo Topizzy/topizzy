@@ -676,6 +676,39 @@
   display: inline-block;
 }
 
+.walletConnectButton {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.125rem;
+  padding: 0.65rem 1rem;
+  background: #ffffff;
+  border: 1px solid #d1d1d1;
+  border-radius: 8px;
+  color: #1a1a1a;
+  font-size: 0.875rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 0.2s, background 0.2s;
+}
+
+.walletConnectButton:hover:not(:disabled) {
+  border-color: #7C86FF;
+  background: #f5f6ff;
+}
+
+.walletConnectButton:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.walletConnectHint {
+  font-size: 0.75rem;
+  font-weight: 400;
+  color: #6b6b6b;
+}
+
 .continueHelperText {
   text-align: center;
   font-size: 0.75rem;

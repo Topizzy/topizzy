@@ -64,6 +64,32 @@ describe('GET /api/prices', () => {
     errorSpy.mockRestore();
   });
 
+  // Regression: enabling RLS made the service-role key the key that actually
+  // works. The config guard must accept it even when the anon key is absent.
+  it('does not report a config error when only the service-role key is set (anon absent)', async () => {
+    delete process.env.NEXT_SUPABASE_ANON_KEY;
+    process.env.SUPABASE_SERVICE_ROLE_KEY = 'service-role-key';
+    mockSingle.mockResolvedValueOnce({
+      data: { price: 128.5, updated_at: new Date().toISOString() },
+      error: null,
+    });
+    const res = await callGet('http://localhost/api/prices?currency=KES');
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json).toEqual({ success: true, price: 128.5, serviceFee: 0.05 });
+  });
+
+  it('reports a config error only when BOTH the service-role and anon keys are absent', async () => {
+    delete process.env.NEXT_SUPABASE_ANON_KEY;
+    delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    const res = await callGet('http://localhost/api/prices?currency=KES');
+    expect(res.status).toBe(500);
+    const json = await res.json();
+    expect(json.error).toBe('Service configuration error');
+    errorSpy.mockRestore();
+  });
+
   it('returns the cached DB price when it is less than 15 seconds old, without calling Coinbase', async () => {
     mockSingle.mockResolvedValueOnce({
       data: { price: 128.5, updated_at: new Date().toISOString() },
@@ -105,6 +131,30 @@ describe('GET /api/prices', () => {
       expect.objectContaining({ token: 'USDC', currency: 'KES', price: json.price }),
       { onConflict: 'token,currency' }
     );
+  });
+
+  // Regression: with RLS on and the anon key in use, the upsert was rejected
+  // silently and the DB price froze for weeks. The failure must be logged.
+  it('logs an error when persisting the fresh price fails, but still returns the fresh price', async () => {
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    mockSingle.mockResolvedValueOnce({
+      data: { price: 100, updated_at: new Date(Date.now() - 60_000).toISOString() },
+      error: null,
+    });
+    mockUpsert.mockResolvedValueOnce({ data: null, error: { message: 'new row violates row-level security policy' } });
+    (global.fetch as jest.Mock).mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ data: { rates: { KES: '129.1700' } } }),
+    });
+    const res = await callGet('http://localhost/api/prices?currency=KES');
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.price).toBeCloseTo(128.52, 2);
+    expect(errorSpy).toHaveBeenCalledWith(
+      'Failed to persist USDC/KES price:',
+      'new row violates row-level security policy'
+    );
+    errorSpy.mockRestore();
   });
 
   it('falls back to the existing DB price when Coinbase responds but omits the requested currency', async () => {

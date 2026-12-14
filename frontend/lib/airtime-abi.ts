@@ -75,7 +75,8 @@ export const AIRTIME_ABI = [
     "name": "OrderPaid",
     "inputs": [
       {"name": "orderRef", "type": "string", "indexed": false, "internalType": "string"},
-      {"name": "payer", "type": "address", "indexed": false, "internalType": "address"},
+      {"name": "orderHash", "type": "bytes32", "indexed": true, "internalType": "bytes32"},
+      {"name": "payer", "type": "address", "indexed": true, "internalType": "address"},
       {"name": "amount", "type": "uint256", "indexed": false, "internalType": "uint256"}
     ],
     "anonymous": false
@@ -85,7 +86,7 @@ export const AIRTIME_ABI = [
     "name": "Refunded",
     "inputs": [
       {"name": "orderRef", "type": "string", "indexed": false, "internalType": "string"},
-      {"name": "receiver", "type": "address", "indexed": false, "internalType": "address"},
+      {"name": "receiver", "type": "address", "indexed": true, "internalType": "address"},
       {"name": "amount", "type": "uint256", "indexed": false, "internalType": "uint256"}
     ],
     "anonymous": false
@@ -94,7 +95,7 @@ export const AIRTIME_ABI = [
     "type": "event",
     "name": "TreasuryWithdrawal",
     "inputs": [
-      {"name": "receiver", "type": "address", "indexed": false, "internalType": "address"},
+      {"name": "receiver", "type": "address", "indexed": true, "internalType": "address"},
       {"name": "amount", "type": "uint256", "indexed": false, "internalType": "uint256"}
     ],
     "anonymous": false

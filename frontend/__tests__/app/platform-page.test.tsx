@@ -9,10 +9,13 @@ import styles from '@/app/platform/page.module.css';
 const mockUseAccount = jest.fn();
 const mockUseWalletClient = jest.fn();
 const mockUseBalance = jest.fn();
+const mockConnect = jest.fn();
+const mockUseConnect = jest.fn();
 jest.mock('wagmi', () => ({
   useAccount: () => mockUseAccount(),
   useWalletClient: () => mockUseWalletClient(),
   useBalance: (...args: unknown[]) => mockUseBalance(...args),
+  useConnect: () => mockUseConnect(),
 }));
 
 const mockUseCapabilities = jest.fn((_args?: unknown) => ({ data: undefined as unknown }));
@@ -228,6 +231,12 @@ describe('Platform page', () => {
     mockUseAccount.mockReturnValue(connectedAccount());
     mockUseWalletClient.mockReturnValue({ data: undefined });
     mockUseBalance.mockReturnValue({ data: { value: 10_000_000n } }); // 10 USDC
+    mockConnect.mockReset();
+    mockUseConnect.mockReturnValue({
+      connectors: [{ id: 'coinbaseWalletSDK' }, { id: 'walletConnect', name: 'WalletConnect' }],
+      connect: mockConnect,
+      isPending: false,
+    });
     mockUseCapabilities.mockReturnValue({ data: undefined });
     mockUseIsWalletACoinbaseSmartWallet.mockReturnValue(false);
     // Any truthy object from useMiniKit() makes the component treat itself as
@@ -301,6 +310,48 @@ describe('Platform page', () => {
     fireEvent.change(screen.getByPlaceholderText('100'), { target: { value: '100' } });
     await waitFor(() => expect(screen.getByPlaceholderText('100')).toHaveValue(100));
     expect(screen.queryByText('Insufficient balance')).not.toBeInTheDocument();
+  });
+
+  describe('WalletConnect button', () => {
+    beforeEach(() => {
+      mockUseAccount.mockReturnValue({ address: undefined, chain: undefined });
+      mockUseBalance.mockReturnValue({ data: undefined });
+    });
+
+    it('is offered when no wallet is connected', () => {
+      renderPlatform();
+      expect(screen.getByText('Connect with WalletConnect')).toBeInTheDocument();
+      expect(screen.getByText(/Binance Wallet/)).toBeInTheDocument();
+    });
+
+    it('connects through the WalletConnect connector when clicked', () => {
+      renderPlatform();
+      fireEvent.click(screen.getByText('Connect with WalletConnect'));
+      expect(mockConnect).toHaveBeenCalledWith({ connector: expect.objectContaining({ id: 'walletConnect' }) });
+    });
+
+    it('is disabled while a connection is in progress', () => {
+      mockUseConnect.mockReturnValue({
+        connectors: [{ id: 'walletConnect' }],
+        connect: mockConnect,
+        isPending: true,
+      });
+      renderPlatform();
+      expect(screen.getByText('Connect with WalletConnect').closest('button')).toBeDisabled();
+    });
+
+    it('is hidden once a wallet is connected', () => {
+      mockUseAccount.mockReturnValue(connectedAccount());
+      mockUseBalance.mockReturnValue({ data: { value: 10_000_000n } });
+      renderPlatform();
+      expect(screen.queryByText('Connect with WalletConnect')).not.toBeInTheDocument();
+    });
+
+    it('is hidden when WalletConnect is not configured', () => {
+      mockUseConnect.mockReturnValue({ connectors: [{ id: 'coinbaseWalletSDK' }], connect: mockConnect, isPending: false });
+      renderPlatform();
+      expect(screen.queryByText('Connect with WalletConnect')).not.toBeInTheDocument();
+    });
   });
 
   it('shows Connect Wallet when no wallet is connected', () => {

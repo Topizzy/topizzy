@@ -6,6 +6,7 @@ const mockOrderUpdate = jest.fn().mockResolvedValue({ error: null }); // orders 
 const mockRecentTxSelect = jest.fn().mockResolvedValue({ data: [], error: null }); // airtime_transactions recent-attempt check
 const mockPriorTxsSelect = jest.fn().mockResolvedValue({ data: [], error: null }); // airtime_transactions prior-success check
 const mockTxInsert = jest.fn().mockResolvedValue({ error: null }); // airtime_transactions .insert()
+const mockTxReuseSelect = jest.fn().mockResolvedValue({ data: [], error: null }); // orders tx_hash reuse check
 
 jest.mock('@supabase/supabase-js', () => ({
   createClient: jest.fn(() => ({
@@ -14,7 +15,9 @@ jest.mock('@supabase/supabase-js', () => ({
         return {
           select: jest.fn().mockReturnThis(),
           eq: jest.fn().mockReturnThis(),
-          single: (...args: unknown[]) => mockOrderSelect(...args),
+          neq: jest.fn().mockReturnThis(),
+          limit: (...args: unknown[]) => mockTxReuseSelect(...args), // reuse check terminal
+          single: (...args: unknown[]) => mockOrderSelect(...args),  // order fetch terminal
           update: jest.fn(() => ({
             eq: (...args: unknown[]) => mockOrderUpdate(...args),
           })),
@@ -56,6 +59,11 @@ jest.mock('viem', () => {
     createWalletClient: jest.fn(() => ({
       writeContract: (...args: unknown[]) => mockWriteContract(...args),
     })),
+    // Stand in for real decoding: treat any receipt log that already carries
+    // `.args` as a decoded OrderPaid log. The route still filters by address
+    // and matches orderRef/payer/amount itself.
+    parseEventLogs: ({ logs }: { logs?: Array<{ args?: unknown }> }) =>
+      (logs ?? []).filter((l) => l && (l as { args?: unknown }).args),
   };
 });
 
@@ -97,10 +105,24 @@ function makeRequest(body: unknown) {
   });
 }
 
+// A decoded OrderPaid log that matches baseOrder (orderRef/payer/amount).
+function orderPaidLog(overrides: Record<string, unknown> = {}) {
+  return {
+    address: CONTRACT_ADDRESS,
+    eventName: 'OrderPaid',
+    args: {
+      orderRef: 'abc12345',
+      payer: '0xUserWallet00000000000000000000000000001',
+      amount: 830000n, // 0.83 USDC (6 decimals) — matches baseOrder.amount_usdc
+      ...(overrides.args as Record<string, unknown> | undefined),
+    },
+  };
+}
+
 function makeReceipt(overrides: Record<string, unknown> = {}) {
   return {
     status: 'success',
-    logs: [{ address: CONTRACT_ADDRESS }],
+    logs: [orderPaidLog()],
     ...overrides,
   };
 }
@@ -124,6 +146,7 @@ describe('POST /api/airtime/send', () => {
     mockRecentTxSelect.mockReset().mockResolvedValue({ data: [], error: null });
     mockPriorTxsSelect.mockReset().mockResolvedValue({ data: [], error: null });
     mockTxInsert.mockReset().mockResolvedValue({ error: null });
+    mockTxReuseSelect.mockReset().mockResolvedValue({ data: [], error: null });
     mockWaitForTransactionReceipt.mockReset().mockResolvedValue(makeReceipt());
     mockWriteContract.mockReset();
     mockGetChainConfigById.mockReset().mockReturnValue({
@@ -315,22 +338,54 @@ describe('POST /api/airtime/send', () => {
     expect(json.error).toBe('Transaction failed on blockchain');
   });
 
-  it('returns 400 when no log in the receipt matches the Airtime contract', async () => {
+  it('returns 400 when the receipt has no OrderPaid log from the contract', async () => {
     const POST = await loadPOST();
     mockOrderSelect.mockResolvedValueOnce({ data: baseOrder(), error: null });
     mockWaitForTransactionReceipt.mockResolvedValueOnce(makeReceipt({ logs: [{ address: '0xSomeOtherContract' }] }));
     const res = await POST(makeRequest({ orderRef: 'abc12345', txHash: '0xtx' }));
     expect(res.status).toBe(400);
     const json = await res.json();
-    expect(json.error).toBe('OrderPaid event not found in transaction');
+    expect(json.error).toBe('Transaction does not contain a matching payment for this order');
   });
 
-  it('tolerates a malformed log entry while scanning for the OrderPaid event', async () => {
+  it('returns 400 when an OrderPaid log exists but is for a different order (reused tx)', async () => {
     const POST = await loadPOST();
     mockOrderSelect.mockResolvedValueOnce({ data: baseOrder(), error: null });
-    // First log has no `.address` (throws on .toLowerCase()); second is the real match.
+    // A real payment, but for someone else's order ref — must not satisfy this order.
     mockWaitForTransactionReceipt.mockResolvedValueOnce(
-      makeReceipt({ logs: [{}, { address: CONTRACT_ADDRESS }] })
+      makeReceipt({ logs: [orderPaidLog({ args: { orderRef: 'other999' } })] })
+    );
+    const res = await POST(makeRequest({ orderRef: 'abc12345', txHash: '0xtx' }));
+    expect(res.status).toBe(400);
+    const json = await res.json();
+    expect(json.error).toBe('Transaction does not contain a matching payment for this order');
+  });
+
+  it('returns 400 when the on-chain amount is less than the order total', async () => {
+    const POST = await loadPOST();
+    mockOrderSelect.mockResolvedValueOnce({ data: baseOrder(), error: null });
+    mockWaitForTransactionReceipt.mockResolvedValueOnce(
+      makeReceipt({ logs: [orderPaidLog({ args: { amount: 820000n } })] }) // underpaid
+    );
+    const res = await POST(makeRequest({ orderRef: 'abc12345', txHash: '0xtx' }));
+    expect(res.status).toBe(400);
+  });
+
+  it('returns 409 when the txHash was already used by another order', async () => {
+    const POST = await loadPOST();
+    mockOrderSelect.mockResolvedValueOnce({ data: baseOrder(), error: null });
+    mockTxReuseSelect.mockResolvedValueOnce({ data: [{ id: 'other-order' }], error: null });
+    const res = await POST(makeRequest({ orderRef: 'abc12345', txHash: '0xtx' }));
+    expect(res.status).toBe(409);
+    const json = await res.json();
+    expect(json.error).toMatch(/already been used/i);
+  });
+
+  it('accepts a valid OrderPaid log even alongside an unrelated/malformed log', async () => {
+    const POST = await loadPOST();
+    mockOrderSelect.mockResolvedValueOnce({ data: baseOrder(), error: null });
+    mockWaitForTransactionReceipt.mockResolvedValueOnce(
+      makeReceipt({ logs: [{}, orderPaidLog()] })
     );
     mockAtSuccess();
     const res = await POST(makeRequest({ orderRef: 'abc12345', txHash: '0xtx' }));

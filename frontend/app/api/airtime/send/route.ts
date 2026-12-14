@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
-import { createPublicClient, http, parseUnits, createWalletClient } from 'viem'
+import { createPublicClient, http, parseUnits, createWalletClient, parseEventLogs } from 'viem'
 import { privateKeyToAccount } from 'viem/accounts'
 import { AIRTIME_ABI } from '@/lib/airtime-abi'
 import { getChainConfigById } from '@/lib/chains'
@@ -134,6 +134,28 @@ export async function POST(request: NextRequest) {
       }
     }
 
+    // Reject a txHash that has already been consumed by a different order.
+    // Defence-in-depth on top of the per-order binding below (and a UNIQUE
+    // index on orders.tx_hash, which should back this at the DB level).
+    const { data: txReuse } = await supabase
+      .from('orders')
+      .select('id')
+      .eq('tx_hash', txHash)
+      .neq('id', order.id)
+      .limit(1)
+
+    if (txReuse && txReuse.length > 0) {
+      return NextResponse.json(
+        { error: 'This transaction has already been used for another order.' },
+        { status: 409 }
+      )
+    }
+
+    // The USDC amount the order required, in token units (6 decimals). The
+    // on-chain payment must cover at least this. toFixed(6) avoids float
+    // round-trip artifacts from the numeric column.
+    const expectedAmount = parseUnits(Number(order.amount_usdc).toFixed(6), 6)
+
     // Verify blockchain transaction
     const publicClient = createPublicClient({
       chain: chainConfig.chain,
@@ -150,18 +172,36 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ error: 'Transaction failed on blockchain' }, { status: 400 })
       }
 
-      // Parse logs to verify OrderPaid event and amount (works for direct calls and batched/smart-wallet relays)
-      const orderPaidEvent = receipt.logs.find(log => {
-        try {
-          // Check if log is from our contract
-          return log.address.toLowerCase() === AIRTIME_CONTRACT_ADDRESS.toLowerCase()
-        } catch {
-          return false
-        }
+      // Decode OrderPaid events from THIS order's contract only, then require a
+      // log that actually corresponds to this order. Checking only that some
+      // log came from the contract (the previous behaviour) let any unrelated
+      // contract transaction pass as "payment". We now bind the payment to the
+      // order by orderRef, payer and amount. The chain is already bound via
+      // chainConfig (derived from order.chain_id) and the contract address.
+      const orderPaidLogs = parseEventLogs({
+        abi: AIRTIME_ABI,
+        eventName: 'OrderPaid',
+        logs: receipt.logs,
+      }).filter(
+        (log) => log.address.toLowerCase() === AIRTIME_CONTRACT_ADDRESS.toLowerCase()
+      )
+
+      const matchingPayment = orderPaidLogs.find((log) => {
+        const args = log.args as { orderRef?: string; payer?: string; amount?: bigint }
+        return (
+          args.orderRef === order.order_ref &&
+          typeof args.payer === 'string' &&
+          args.payer.toLowerCase() === String(order.wallet_address).toLowerCase() &&
+          typeof args.amount === 'bigint' &&
+          args.amount >= expectedAmount
+        )
       })
 
-      if (!orderPaidEvent) {
-        return NextResponse.json({ error: 'OrderPaid event not found in transaction' }, { status: 400 })
+      if (!matchingPayment) {
+        return NextResponse.json(
+          { error: 'Transaction does not contain a matching payment for this order' },
+          { status: 400 }
+        )
       }
     } catch (verifyError) {
       console.error('Transaction verification failed:', verifyError)
